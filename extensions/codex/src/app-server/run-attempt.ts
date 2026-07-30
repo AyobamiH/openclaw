@@ -150,6 +150,7 @@ import {
   createCodexDynamicToolBuildStageTracker,
   filterCodexDynamicToolsForAllowlist,
   formatCodexDynamicToolBuildStageSummary,
+  hasWildcardCodexToolsAllow,
   includeForcedCodexDynamicToolAllow,
   resolveCodexAppServerHookChannelId,
   resolveCodexMessageToolProvider,
@@ -3884,18 +3885,26 @@ function handleApprovalRequest(params: {
 }
 
 function resolveCodexDynamicToolDirectNames(params: EmbeddedRunAttemptParams): string[] {
-  const names: string[] = [];
+  const names = new Set<string>();
   // The ring-zero crestodian tool is the run's entire tool surface; register it
   // directly instead of deferring it behind Codex tool_search discovery. This is
   // structural: per-run configs cannot flip codexDynamicToolsLoading because the
   // harness resolves plugin config from the live global config, not params.config.
   if (params.crestodianTool) {
-    names.push("crestodian");
+    names.add("crestodian");
   }
   if (params.sourceReplyDeliveryMode === "message_tool_only") {
-    names.push("message");
+    names.add("message");
   }
-  return names;
+  // A restrictive runtime allowlist is already the authorization boundary for
+  // this run. Keep its exact names directly callable so a fresh one-shot turn
+  // does not need tool_search to reach the only tools it was permitted to use.
+  if (params.toolsAllow && !hasWildcardCodexToolsAllow(params.toolsAllow)) {
+    for (const name of params.toolsAllow) {
+      names.add(name);
+    }
+  }
+  return [...names];
 }
 
 export const testing = {

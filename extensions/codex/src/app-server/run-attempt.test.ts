@@ -1646,6 +1646,97 @@ describe("runCodexAppServerAttempt", () => {
     expect(crestodian).not.toHaveProperty("deferLoading");
   });
 
+  it("materializes only an exact restricted toolsAllow name for a fresh isolated run", async () => {
+    const uploaderName = "generated_media_delivery_upload";
+    const unrelatedName = "unrelated_searchable_tool";
+    const uploader = {
+      ...createRuntimeDynamicTool(uploaderName),
+      parameters: {
+        type: "object" as const,
+        properties: {
+          dryRun: { type: "boolean" as const },
+        },
+        required: ["dryRun"],
+        additionalProperties: false,
+      },
+    };
+    const unrelatedTool = createRuntimeDynamicTool(unrelatedName);
+
+    const sessionFile = path.join(tempDir, "fresh-isolated-uploader.jsonl");
+    const workspaceDir = path.join(tempDir, "fresh-isolated-uploader-workspace");
+    const params = createParams(sessionFile, workspaceDir);
+    params.disableTools = false;
+    params.trigger = "cron";
+    params.sessionId = "fresh-isolated-uploader";
+    params.sessionKey = "agent:main:cron:fresh-isolated-uploader";
+    params.runId = "run-fresh-isolated-uploader";
+    params.toolsAllow = [uploaderName];
+    params.prompt = `Call ${uploaderName} with dryRun=true.`;
+
+    // A fresh cron run builds a new allowlisted catalog and dynamic-tool bridge;
+    // it has no prior thread or tool-search materialization to inherit.
+    const compiledTools = testing.filterCodexDynamicToolsForAllowlist(
+      [uploader, unrelatedTool],
+      params.toolsAllow,
+    );
+    expect(compiledTools.map((tool) => tool.name)).toEqual([uploaderName]);
+
+    const toolBridge = createCodexToolBridgeForTest(params, compiledTools);
+    const projectedTools = flattenSpecsWithNamespace(toolBridge.specs);
+    expect(projectedTools).toEqual([
+      expect.objectContaining({
+        name: uploaderName,
+      }),
+    ]);
+    expect(projectedTools[0]).not.toHaveProperty("namespace");
+    expect(projectedTools[0]).not.toHaveProperty("deferLoading");
+    expect(projectedTools.some((tool) => tool.name === unrelatedName)).toBe(false);
+
+    await expect(
+      toolBridge.handleToolCall({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        callId: "call-uploader-dry-run",
+        namespace: null,
+        tool: uploaderName,
+        arguments: { dryRun: true },
+      }),
+    ).resolves.toMatchObject({ success: true });
+
+    expect(uploader.execute).toHaveBeenCalledTimes(1);
+    expect(uploader.execute).toHaveBeenCalledWith(
+      "call-uploader-dry-run",
+      { dryRun: true },
+      expect.any(AbortSignal),
+      undefined,
+    );
+    expect(unrelatedTool.execute).not.toHaveBeenCalled();
+  });
+
+  it("keeps wildcard and absent toolsAllow names deferred", () => {
+    const tools = [
+      createRuntimeDynamicTool("generated_media_delivery_upload"),
+      createRuntimeDynamicTool("unrelated_searchable_tool"),
+    ];
+    const workspaceDir = path.join(tempDir, "workspace");
+    const params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir);
+
+    expect(testing.resolveCodexDynamicToolDirectNames(params)).toEqual([]);
+    const absentBridge = createCodexToolBridgeForTest(params, tools);
+    for (const tool of flattenSpecsWithNamespace(absentBridge.specs)) {
+      expect(tool.namespace).toBe(CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE);
+      expect(tool.deferLoading).toBe(true);
+    }
+
+    params.toolsAllow = ["*"];
+    expect(testing.resolveCodexDynamicToolDirectNames(params)).toEqual([]);
+    const wildcardBridge = createCodexToolBridgeForTest(params, tools);
+    for (const tool of flattenSpecsWithNamespace(wildcardBridge.specs)) {
+      expect(tool.namespace).toBe(CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE);
+      expect(tool.deferLoading).toBe(true);
+    }
+  });
+
   it("keeps the heartbeat schema deferred and stable across normal and heartbeat turns", async () => {
     testing.setOpenClawCodingToolsFactoryForTests((options) => [
       createRuntimeDynamicTool("message"),
