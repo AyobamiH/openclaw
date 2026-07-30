@@ -15,6 +15,7 @@ const {
   postMultipartRequestMock,
   fetchWithTimeoutMock,
   fetchWithTimeoutGuardedMock,
+  fetchProviderDownloadResponseMock,
   pollProviderOperationJsonMock,
   assertOkOrThrowHttpErrorMock,
   executeProviderOperationWithRetryMock,
@@ -76,6 +77,16 @@ function pollProviderOperationRequest(index = 0): Record<string, unknown> {
     | undefined;
   if (!request) {
     throw new Error(`expected pollProviderOperationJson call ${index}`);
+  }
+  return request;
+}
+
+function fetchProviderDownloadRequest(index = 0): Record<string, unknown> {
+  const request = fetchProviderDownloadResponseMock.mock.calls[index]?.[0] as
+    | Record<string, unknown>
+    | undefined;
+  if (!request) {
+    throw new Error(`expected fetchProviderDownloadResponse call ${index}`);
   }
   return request;
 }
@@ -219,13 +230,58 @@ describe("openai video generation provider", () => {
     const [pollUrl, pollInit, pollTimeout, pollFetch] = fetchWithTimeoutCall(0);
     expect(pollUrl).toBe("https://api.openai.com/v1/videos/vid_123");
     expect(pollInit?.method).toBe("GET");
-    expect(pollTimeout).toBe(120000);
+    expect(pollTimeout).toBe(30000);
     expect(pollFetch).toBe(fetch);
     expect(result.videos).toHaveLength(1);
     expect(result.videos[0]?.mimeType).toBe("video/webm");
     expect(result.videos[0]?.fileName).toBe("video-1.webm");
     expect(result.metadata?.videoId).toBe("vid_123");
     expect(result.metadata?.status).toBe("completed");
+  });
+
+  it("expands the poll-attempt budget to honor an explicit long timeout", async () => {
+    postJsonRequestMock.mockResolvedValue({
+      response: streamedJsonResponse({
+        id: "vid_long",
+        model: "sora-2",
+        status: "queued",
+      }),
+      release: vi.fn(async () => {}),
+    });
+    fetchWithTimeoutMock
+      .mockResolvedValueOnce({
+        json: async () => ({
+          id: "vid_long",
+          model: "sora-2",
+          status: "completed",
+        }),
+      })
+      .mockResolvedValueOnce(streamedVideoResponse("video-bytes"));
+
+    const provider = buildOpenAIVideoGenerationProvider();
+    await provider.generateVideo({
+      provider: "openai",
+      model: "sora-2",
+      prompt: "A longer-running Sora generation",
+      cfg: {},
+      timeoutMs: 900_000,
+    });
+
+    const pollRequest = pollProviderOperationRequest();
+    expect(pollRequest.maxAttempts).toBe(361);
+    expect((pollRequest.deadline as { timeoutMs?: number }).timeoutMs).toBe(900_000);
+    expect(pollRequest.defaultTimeoutMs).toBe(30_000);
+    expect(pollRequest.retry).toEqual({
+      attempts: 4,
+      baseDelayMs: 500,
+      maxDelayMs: 4_000,
+    });
+    expect(fetchWithTimeoutCall(1)[2]).toBe(60_000);
+    expect(fetchProviderDownloadRequest().retry).toEqual({
+      attempts: 4,
+      baseDelayMs: 500,
+      maxDelayMs: 4_000,
+    });
   });
 
   it("rejects generated video downloads that exceed the configured media cap", async () => {
@@ -297,7 +353,7 @@ describe("openai video generation provider", () => {
     const [pollUrl, pollInit, pollTimeout, pollFetch] = fetchWithTimeoutCall(0);
     expect(pollUrl).toBe("https://api.openai.com/v1/videos/vid_456");
     expect(pollInit?.method).toBe("GET");
-    expect(pollTimeout).toBe(120000);
+    expect(pollTimeout).toBe(30000);
     expect(pollFetch).toBe(fetch);
   });
 
@@ -403,7 +459,7 @@ describe("openai video generation provider", () => {
       fetchWithTimeoutGuardedCall();
     expect(downloadUrl).toBe("http://127.0.0.1:44080/v1/videos/vid_local/content?variant=video");
     expect(downloadInit?.method).toBe("GET");
-    expect(downloadTimeout).toBe(120000);
+    expect(downloadTimeout).toBe(60000);
     expect(downloadFetch).toBe(fetch);
     expect(downloadOptions).toEqual({
       ssrfPolicy: { allowPrivateNetwork: true },
@@ -471,7 +527,15 @@ describe("openai video generation provider", () => {
 
     expect(result.videos[0]?.buffer?.toString()).toBe("mp4-bytes");
     expect(executeProviderOperationWithRetryMock).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: "openai", stage: "download" }),
+      expect.objectContaining({
+        provider: "openai",
+        stage: "download",
+        retry: {
+          attempts: 4,
+          baseDelayMs: 500,
+          maxDelayMs: 4_000,
+        },
+      }),
     );
     expect(fetchWithTimeoutGuardedMock).toHaveBeenCalledTimes(2);
     expect(firstRelease).toHaveBeenCalledTimes(1);
@@ -479,11 +543,16 @@ describe("openai video generation provider", () => {
   });
 
   it("releases guarded local video download requests when HTTP errors throw", async () => {
-    const firstRelease = vi.fn(async () => {});
-    const secondRelease = vi.fn(async () => {});
+    const releases = Array.from({ length: 4 }, () => vi.fn(async () => {}));
     assertOkOrThrowHttpErrorMock
       .mockImplementationOnce(async () => {})
       .mockImplementationOnce(async () => {})
+      .mockImplementationOnce(async (_response, label) => {
+        throw new Error(label);
+      })
+      .mockImplementationOnce(async (_response, label) => {
+        throw new Error(label);
+      })
       .mockImplementationOnce(async (_response, label) => {
         throw new Error(label);
       })
@@ -505,17 +574,13 @@ describe("openai video generation provider", () => {
         status: "completed",
       }),
     });
-    fetchWithTimeoutGuardedMock
-      .mockResolvedValueOnce({
+    for (const release of releases) {
+      fetchWithTimeoutGuardedMock.mockResolvedValueOnce({
         response: new Response("busy", { status: 503, statusText: "Service Unavailable" }),
         finalUrl: "http://127.0.0.1:44080/v1/videos/vid_local/content?variant=video",
-        release: firstRelease,
-      })
-      .mockResolvedValueOnce({
-        response: new Response("busy", { status: 503, statusText: "Service Unavailable" }),
-        finalUrl: "http://127.0.0.1:44080/v1/videos/vid_local/content?variant=video",
-        release: secondRelease,
+        release,
       });
+    }
 
     const provider = buildOpenAIVideoGenerationProvider();
     await expect(
@@ -537,9 +602,10 @@ describe("openai video generation provider", () => {
       }),
     ).rejects.toThrow("OpenAI video download failed");
 
-    expect(fetchWithTimeoutGuardedMock).toHaveBeenCalledTimes(2);
-    expect(firstRelease).toHaveBeenCalledTimes(1);
-    expect(secondRelease).toHaveBeenCalledTimes(1);
+    expect(fetchWithTimeoutGuardedMock).toHaveBeenCalledTimes(4);
+    for (const release of releases) {
+      expect(release).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("uses the video edits endpoint for video-to-video uploads", async () => {

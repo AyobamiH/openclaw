@@ -104,8 +104,14 @@ function readErrorCause(error: unknown): unknown {
 }
 
 function hasTransientNetworkSignal(error: unknown, message: string): boolean {
-  const transientCodes = /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN)\b/i;
+  const transientCodes =
+    /\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EPIPE|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET|DESTROYED|CLOSED))\b/i;
+  const transientMessages =
+    /\b(?:socket hang up|socket terminated|other side closed|network error|connect timeout|headers timeout|body timeout)\b/i;
   if (transientCodes.test(message)) {
+    return true;
+  }
+  if (transientMessages.test(message)) {
     return true;
   }
   const code = readErrorCode(error);
@@ -121,7 +127,7 @@ function hasTransientNetworkSignal(error: unknown, message: string): boolean {
     return true;
   }
   const causeMessage = formatErrorMessage(cause);
-  return transientCodes.test(causeMessage);
+  return transientCodes.test(causeMessage) || transientMessages.test(causeMessage);
 }
 
 function hasTimeoutSignal(error: unknown, message: string): boolean {
@@ -166,7 +172,11 @@ function isTransientProviderOperationError(error: unknown, message: string): boo
     return true;
   }
   if (/\bfetch failed\b/i.test(message)) {
-    return hasTransientNetworkSignal(error, message);
+    // Standard fetch surfaces transport failures as TypeError("fetch failed"),
+    // sometimes without retaining the nested Undici cause. Read, poll, and
+    // download stages are idempotent and retry by default; create stays
+    // non-retrying unless a caller explicitly opts in.
+    return true;
   }
   return false;
 }

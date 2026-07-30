@@ -220,12 +220,21 @@ dimensions). Providers that do not declare it surface the value via
 <ParamField path="model" type="string">Provider/model override (e.g. `runway/gen4.5`).</ParamField>
 <ParamField path="filename" type="string">Output filename hint.</ParamField>
 <ParamField path="timeoutMs" type="number">Optional provider operation timeout in milliseconds. When omitted, OpenClaw uses `agents.defaults.videoGenerationModel.timeoutMs` if configured, otherwise the plugin-authored provider default when one exists.</ParamField>
+
+For OpenAI Sora, an explicit longer timeout also expands the status-poll
+attempt budget. The operation deadline remains authoritative, so a 15-minute
+timeout is no longer truncated by the historical 120-poll (roughly five-minute)
+floor. Status reads use a 30-second per-request budget and generated-video
+downloads use a 60-second per-request budget. Both idempotent phases retry
+transient fetch, timeout, and supported Undici transport failures up to four
+executions within the same total operation deadline. The billable create
+request is never retried automatically.
 <ParamField path="providerOptions" type="object">
-  Provider-specific options as a JSON object (e.g. `{"seed": 42, "draft": true}`).
-  Providers that declare a typed schema validate the keys and types; unknown
-  keys or mismatches skip the candidate during fallback. Providers without a
-  declared schema receive the options as-is. Run `video_generate action=list`
-  to see what each provider accepts.
+Provider-specific options as a JSON object (e.g. `{"seed": 42, "draft": true}`).
+Providers that declare a typed schema validate the keys and types; unknown
+keys or mismatches skip the candidate during fallback. Providers without a
+declared schema receive the options as-is. Run `video_generate action=list`
+to see what each provider accepts.
 </ParamField>
 
 <Note>

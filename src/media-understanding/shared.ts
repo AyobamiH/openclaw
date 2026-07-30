@@ -189,6 +189,7 @@ export async function pollProviderOperationJson<TPayload>(
     timeoutMessage: string;
     isComplete: (payload: TPayload) => boolean;
     getFailureMessage?: (payload: TPayload) => string | undefined;
+    retry?: TransientProviderRetryConfig;
   } & GuardedProviderRequestParams,
 ): Promise<TPayload> {
   for (let attempt = 0; attempt < params.maxAttempts; attempt += 1) {
@@ -210,6 +211,7 @@ export async function pollProviderOperationJson<TPayload>(
             timeoutMs,
             fetchFn: params.fetchFn,
             requestFailedMessage: params.requestFailedMessage,
+            retry: params.retry,
             guardedOptions,
           });
           try {
@@ -229,6 +231,7 @@ export async function pollProviderOperationJson<TPayload>(
             timeoutMs,
             fetchFn: params.fetchFn,
             requestFailedMessage: params.requestFailedMessage,
+            retry: params.retry,
           }),
           params.requestFailedMessage,
         )) as TPayload);

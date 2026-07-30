@@ -20,6 +20,49 @@ describe("resolveTransientProviderAttempts", () => {
 });
 
 describe("executeProviderOperationWithRetry", () => {
+  it.each([
+    ["plain fetch failure", new TypeError("fetch failed")],
+    [
+      "Undici connect timeout",
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("Connect Timeout Error"), {
+          code: "UND_ERR_CONNECT_TIMEOUT",
+        }),
+      }),
+    ],
+  ])("retries transient %s during idempotent provider stages", async (_label, firstError) => {
+    const operation = vi.fn().mockRejectedValueOnce(firstError).mockResolvedValueOnce("ok");
+
+    await expect(
+      executeProviderOperationWithRetry({
+        provider: "test",
+        stage: "download",
+        operation,
+        retry: {
+          attempts: 2,
+          baseDelayMs: 0,
+          maxDelayMs: 0,
+        },
+      }),
+    ).resolves.toBe("ok");
+
+    expect(operation).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry a billable create after a bare fetch failure", async () => {
+    const operation = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+
+    await expect(
+      executeProviderOperationWithRetry({
+        provider: "test",
+        stage: "create",
+        operation,
+      }),
+    ).rejects.toThrow("fetch failed");
+
+    expect(operation).toHaveBeenCalledTimes(1);
+  });
+
   it("does not turn fractional attempts into an extra execution", async () => {
     const operation = vi.fn(async () => {
       const error = new Error("HTTP 503");

@@ -17,6 +17,7 @@ import {
   resolveProviderOperationTimeoutMs,
   resolveProviderHttpRequestConfig,
   sanitizeConfiguredModelProviderRequest,
+  type ProviderOperationDeadline,
   type ProviderOperationTimeoutMs,
 } from "openclaw/plugin-sdk/provider-http";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
@@ -31,11 +32,30 @@ import { resolveConfiguredOpenAIBaseUrl } from "./shared.js";
 const DEFAULT_OPENAI_VIDEO_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_OPENAI_VIDEO_MODEL = "sora-2";
 const DEFAULT_TIMEOUT_MS = 120_000;
+const POLL_REQUEST_TIMEOUT_MS = 30_000;
+const DOWNLOAD_REQUEST_TIMEOUT_MS = 60_000;
 const POLL_INTERVAL_MS = 2_500;
 const MAX_POLL_ATTEMPTS = 120;
+const TRANSIENT_READ_RETRY = {
+  attempts: 4,
+  baseDelayMs: 500,
+  maxDelayMs: 4_000,
+} as const;
 const DEFAULT_GENERATED_VIDEO_MAX_BYTES = 16 * 1024 * 1024;
 const OPENAI_VIDEO_SECONDS = [4, 8, 12] as const;
 const OPENAI_VIDEO_SIZES = ["720x1280", "1280x720", "1024x1792", "1792x1024"] as const;
+
+function resolveOpenAIVideoMaxPollAttempts(deadline: ProviderOperationDeadline): number {
+  const timeoutMs = deadline.timeoutMs;
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return MAX_POLL_ATTEMPTS;
+  }
+  // The provider deadline is authoritative. Keep the historical floor for
+  // default calls, but do not let the fixed attempt cap truncate an explicit
+  // longer timeout (120 attempts × 2.5s previously stopped 15-minute Sora
+  // requests after roughly five minutes).
+  return Math.max(MAX_POLL_ATTEMPTS, Math.ceil(timeoutMs / POLL_INTERVAL_MS) + 1);
+}
 
 type OpenAIVideoRequestPolicy = {
   allowPrivateNetwork: boolean;
@@ -153,28 +173,25 @@ async function pollOpenAIVideo(
   params: {
     videoId: string;
     headers: Headers;
-    timeoutMs?: number;
+    deadline: ProviderOperationDeadline;
     baseUrl: string;
     fetchFn: typeof fetch;
   } & OpenAIVideoRequestPolicy,
 ): Promise<OpenAIVideoResponse> {
-  const deadline = createProviderOperationDeadline({
-    timeoutMs: params.timeoutMs,
-    label: `OpenAI video generation task ${params.videoId}`,
-  });
   return await pollProviderOperationJson<OpenAIVideoResponse>({
     url: `${params.baseUrl}/videos/${params.videoId}`,
     headers: params.headers,
-    deadline,
-    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+    deadline: params.deadline,
+    defaultTimeoutMs: POLL_REQUEST_TIMEOUT_MS,
     fetchFn: params.fetchFn,
-    maxAttempts: MAX_POLL_ATTEMPTS,
+    maxAttempts: resolveOpenAIVideoMaxPollAttempts(params.deadline),
     pollIntervalMs: POLL_INTERVAL_MS,
     requestFailedMessage: "OpenAI video status request failed",
     timeoutMessage: `OpenAI video generation task ${params.videoId} did not finish in time`,
     allowPrivateNetwork: params.allowPrivateNetwork,
     dispatcherPolicy: params.dispatcherPolicy,
     auditContext: "openai-video-status",
+    retry: TRANSIENT_READ_RETRY,
     isComplete: (payload) => payload.status === "completed",
     getFailureMessage: (payload) =>
       payload.status === "failed"
@@ -187,7 +204,7 @@ function resolveOpenAIVideoDownloadTimeoutMs(timeoutMs: ProviderOperationTimeout
   const resolved = typeof timeoutMs === "function" ? timeoutMs() : timeoutMs;
   return typeof resolved === "number" && Number.isFinite(resolved) && resolved > 0
     ? resolved
-    : DEFAULT_TIMEOUT_MS;
+    : DOWNLOAD_REQUEST_TIMEOUT_MS;
 }
 
 async function fetchOpenAIVideoDownload(
@@ -206,6 +223,7 @@ async function fetchOpenAIVideoDownload(
       fetchFn: params.fetchFn,
       provider: "openai",
       requestFailedMessage: "OpenAI video download failed",
+      retry: TRANSIENT_READ_RETRY,
     });
     return {
       response,
@@ -216,6 +234,7 @@ async function fetchOpenAIVideoDownload(
   return await executeProviderOperationWithRetry({
     provider: "openai",
     stage: "download",
+    retry: TRANSIENT_READ_RETRY,
     operation: async () => {
       const result = await fetchWithTimeoutGuarded(
         params.url,
@@ -437,10 +456,7 @@ export function buildOpenAIVideoGenerationProvider(): VideoGenerationProvider {
         const completed = await pollOpenAIVideo({
           videoId,
           headers,
-          timeoutMs: resolveProviderOperationTimeoutMs({
-            deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-          }),
+          deadline,
           baseUrl,
           fetchFn,
           allowPrivateNetwork,
@@ -451,7 +467,7 @@ export function buildOpenAIVideoGenerationProvider(): VideoGenerationProvider {
           headers,
           timeoutMs: createProviderOperationTimeoutResolver({
             deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+            defaultTimeoutMs: DOWNLOAD_REQUEST_TIMEOUT_MS,
           }),
           baseUrl,
           fetchFn,

@@ -389,6 +389,43 @@ describe("provider operation deadlines", () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
+  it("honors a caller-supplied poll retry budget for bare fetch failures", async () => {
+    const sleep = vi.fn(async () => undefined);
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockRejectedValueOnce(
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error("Connect Timeout Error"), {
+            code: "UND_ERR_CONNECT_TIMEOUT",
+          }),
+        }),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: "completed" })));
+
+    await expect(
+      pollProviderOperationJson<{ status?: string }>({
+        url: "https://api.example.com/v1/videos/task-1",
+        headers: new Headers({ authorization: "Bearer test" }),
+        deadline: createProviderOperationDeadline({
+          label: "video generation task task-1",
+          timeoutMs: 10_000,
+        }),
+        defaultTimeoutMs: 5_000,
+        fetchFn,
+        maxAttempts: 3,
+        pollIntervalMs: 1_000,
+        requestFailedMessage: "status failed",
+        timeoutMessage: "task timed out",
+        isComplete: (payload) => payload.status === "completed",
+        retry: { attempts: 3, baseDelayMs: 0, maxDelayMs: 0, sleep },
+      }),
+    ).resolves.toEqual({ status: "completed" });
+
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
   it("recomputes remaining poll timeout before retry attempts", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
