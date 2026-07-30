@@ -1040,7 +1040,10 @@ describe("native hook relay registry", () => {
       allowedEvents: ["pre_tool_use"],
     });
 
-    expect(kill).not.toHaveBeenCalled();
+    // Registration may inspect unrelated records left by another same-UID
+    // gateway. The expired record under test must be removed without probing
+    // its still-live PID.
+    expect(kill).not.toHaveBeenCalledWith(9_999_992, 0);
     await expect(fs.stat(stalePath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
@@ -3410,6 +3413,49 @@ describe("native hook relay registry", () => {
 });
 
 describe("native hook relay command builder", () => {
+  it("bypasses the source development runner to prevent per-hook build fanout", () => {
+    const existing = new Set([
+      "/workspace/openclaw/scripts/run-node.mjs",
+      "/workspace/openclaw/openclaw.mjs",
+      "/workspace/openclaw/dist/entry.js",
+    ]);
+
+    expect(
+      testing.resolveNativeHookRelayCliExecutableForTests({
+        envPath: "/workspace/openclaw/scripts/run-node.mjs",
+        packageRoot: "/workspace/openclaw",
+        argvEntry: "/workspace/openclaw/scripts/run-node.mjs",
+        exists: (candidate) => existing.has(candidate),
+      }),
+    ).toBe("/workspace/openclaw/openclaw.mjs");
+  });
+
+  it("fails closed instead of using the development runner when no stable launcher exists", () => {
+    const developmentRunner = "/workspace/openclaw/scripts/run-node.mjs";
+
+    expect(
+      testing.resolveNativeHookRelayCliExecutableForTests({
+        envPath: developmentRunner,
+        packageRoot: "/workspace/openclaw",
+        argvEntry: developmentRunner,
+        exists: (candidate) => candidate === developmentRunner,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("preserves an explicit packaged CLI override", () => {
+    const packagedCli = "/opt/openclaw/openclaw.mjs";
+
+    expect(
+      testing.resolveNativeHookRelayCliExecutableForTests({
+        envPath: packagedCli,
+        packageRoot: "/workspace/openclaw",
+        argvEntry: "/workspace/openclaw/scripts/run-node.mjs",
+        exists: (candidate) => candidate === packagedCli,
+      }),
+    ).toBe(packagedCli);
+  });
+
   it("uses the Codex hook relay command shape", () => {
     expect(
       buildNativeHookRelayCommand({

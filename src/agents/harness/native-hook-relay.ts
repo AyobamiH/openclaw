@@ -2226,33 +2226,73 @@ function truncateText(value: string, maxLength: number): string {
   return `${value.slice(0, Math.max(0, maxLength - 3))}...`;
 }
 
-function resolveOpenClawCliExecutable(): string {
-  const envPath = process.env.OPENCLAW_CLI_PATH?.trim();
-  if (envPath && existsSync(envPath)) {
+type NativeHookRelayCliExecutableCandidates = {
+  envPath?: string;
+  packageRoot?: string | null;
+  argvEntry?: string;
+  exists?: (candidate: string) => boolean;
+};
+
+function resolveNativeHookRelayDevelopmentRoot(executable: string): string | undefined {
+  const resolved = path.resolve(executable);
+  if (
+    path.basename(resolved) !== "run-node.mjs" ||
+    path.basename(path.dirname(resolved)) !== "scripts"
+  ) {
+    return undefined;
+  }
+  return path.dirname(path.dirname(resolved));
+}
+
+function resolveNativeHookRelayCliExecutable(
+  params: NativeHookRelayCliExecutableCandidates,
+): string | undefined {
+  const exists = params.exists ?? existsSync;
+  const envPath = params.envPath?.trim();
+  const envDevelopmentRoot =
+    envPath && exists(envPath) ? resolveNativeHookRelayDevelopmentRoot(envPath) : undefined;
+  if (envPath && exists(envPath) && !envDevelopmentRoot) {
     return envPath;
   }
-  const packageRoot = resolveOpenClawPackageRootSync({
-    moduleUrl: import.meta.url,
-    argv1: process.argv[1],
-    cwd: process.cwd(),
-  });
-  if (packageRoot) {
+
+  const roots = new Set(
+    [envDevelopmentRoot, params.packageRoot]
+      .filter((candidate): candidate is string => typeof candidate === "string" && !!candidate)
+      .map((candidate) => path.resolve(candidate)),
+  );
+  for (const root of roots) {
     for (const candidate of [
-      path.join(packageRoot, "openclaw.mjs"),
-      path.join(packageRoot, "dist", "entry.js"),
-      path.join(packageRoot, "scripts", "run-node.mjs"),
+      path.join(root, "openclaw.mjs"),
+      path.join(root, "dist", "entry.js"),
     ]) {
-      if (existsSync(candidate)) {
+      if (exists(candidate)) {
         return candidate;
       }
     }
   }
-  const argvEntry = process.argv[1];
+
+  const argvEntry = params.argvEntry?.trim();
   if (argvEntry) {
     const resolved = path.resolve(argvEntry);
-    if (existsSync(resolved)) {
+    if (exists(resolved) && !resolveNativeHookRelayDevelopmentRoot(resolved)) {
       return resolved;
     }
+  }
+  return undefined;
+}
+
+function resolveOpenClawCliExecutable(): string {
+  const executable = resolveNativeHookRelayCliExecutable({
+    envPath: process.env.OPENCLAW_CLI_PATH,
+    packageRoot: resolveOpenClawPackageRootSync({
+      moduleUrl: import.meta.url,
+      argv1: process.argv[1],
+      cwd: process.cwd(),
+    }),
+    argvEntry: process.argv[1],
+  });
+  if (executable) {
+    return executable;
   }
   throw new Error("Cannot resolve OpenClaw CLI executable path for native hook relay");
 }
@@ -2457,6 +2497,11 @@ export const testing = {
   },
   permissionRequestToolInputKeyFingerprintForTests(toolInput: Record<string, unknown>): string {
     return permissionRequestToolInputKeyFingerprint(toolInput);
+  },
+  resolveNativeHookRelayCliExecutableForTests(
+    params: NativeHookRelayCliExecutableCandidates,
+  ): string | undefined {
+    return resolveNativeHookRelayCliExecutable(params);
   },
   setNativeHookRelayPermissionApprovalRequesterForTests(
     requester: NativeHookRelayPermissionApprovalRequester,
