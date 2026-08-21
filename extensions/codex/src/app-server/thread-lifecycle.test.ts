@@ -328,6 +328,25 @@ describe("Codex app-server native code mode config", () => {
     expect(instructions).not.toContain("Deferred searchable OpenClaw dynamic tools available");
   });
 
+  it("instructs Codex to keep acknowledgement and progress nonterminal", () => {
+    const params = createAttemptParams({ provider: "openai" });
+    params.sourceReplyDeliveryMode = "message_tool_only";
+    const instructions = buildDeveloperInstructions(params, {
+      dynamicTools: [
+        {
+          type: "function",
+          name: "message",
+          description: "Send a message",
+          inputSchema: { type: "object" },
+        },
+      ],
+    });
+
+    expect(instructions).toContain("Set `final=false` for acknowledgement and progress.");
+    expect(instructions).toContain("Set `final=true` only for the completed reply");
+    expect(instructions).toContain("if omitted, OpenClaw continues");
+  });
+
   it("keeps durable dynamic tool fingerprints scoped to loading mode", () => {
     const inputSchema = {
       type: "object",

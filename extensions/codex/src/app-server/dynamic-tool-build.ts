@@ -6,6 +6,7 @@
 import {
   buildAgentHookContextChannelFields,
   buildEmbeddedAttemptToolRunContext,
+  cloneAgentRuntimeToolWithParameters,
   embeddedAgentLog,
   filterProviderNormalizableTools,
   isSubagentSessionKey,
@@ -320,8 +321,12 @@ export async function buildDynamicTools(input: DynamicToolBuildParams) {
     allocateToolOutcomeOrdinal: params.allocateToolOutcomeOrdinal,
   });
   toolBuildStages.mark("create-openclaw-coding-tools");
+  const codexScopedTools = addCodexMessageToolOnlyFinalControl(
+    allTools,
+    params.sourceReplyDeliveryMode,
+  );
   const preNormalizationDiagnostics: RuntimeToolSchemaDiagnostic[] = [];
-  const readableAllToolProjection = filterProviderNormalizableTools(allTools);
+  const readableAllToolProjection = filterProviderNormalizableTools(codexScopedTools);
   preNormalizationDiagnostics.push(...readableAllToolProjection.diagnostics);
   const webSearchPlan = resolveCodexWebSearchPlan({
     config: params.config,
@@ -949,4 +954,49 @@ export function shouldForceMessageTool(params: EmbeddedRunAttemptParams): boolea
   return (
     params.disableMessageTool !== true && params.sourceReplyDeliveryMode === "message_tool_only"
   );
+}
+
+/**
+ * `final` is a Codex-only control for message-tool-only source delivery. Keep
+ * it on the projected Codex schema so other agent runtimes never receive an
+ * API contract they do not implement.
+ */
+function addCodexMessageToolOnlyFinalControl(
+  tools: OpenClawDynamicTool[],
+  sourceReplyDeliveryMode: EmbeddedRunAttemptParams["sourceReplyDeliveryMode"],
+): OpenClawDynamicTool[] {
+  if (sourceReplyDeliveryMode !== "message_tool_only") {
+    return tools;
+  }
+  return tools.map((tool) => {
+    if (normalizeCodexDynamicToolName(tool.name) !== "message") {
+      return tool;
+    }
+    return cloneAgentRuntimeToolWithParameters(
+      tool,
+      addCodexMessageToolOnlyFinalParameter(tool.parameters),
+    );
+  });
+}
+
+function addCodexMessageToolOnlyFinalParameter(parameters: OpenClawDynamicTool["parameters"]) {
+  if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) {
+    return parameters;
+  }
+  const schema = parameters as Record<string, unknown>;
+  const rawProperties = schema.properties;
+  if (!rawProperties || typeof rawProperties !== "object" || Array.isArray(rawProperties)) {
+    return parameters;
+  }
+  return {
+    ...schema,
+    properties: {
+      ...rawProperties,
+      final: {
+        type: "boolean",
+        description:
+          "Set false for progress or true to complete the current source reply. If omitted, OpenClaw continues and resolves the latest omitted source reply when the turn ends.",
+      },
+    },
+  };
 }

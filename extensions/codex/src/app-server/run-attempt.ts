@@ -238,6 +238,7 @@ import {
   retireSharedCodexAppServerClientIfCurrent,
   type CodexAppServerClientFactory,
 } from "./shared-client.js";
+import { settleCodexSourceReplyFinality } from "./source-reply-finality.js";
 import { rotateOversizedCodexAppServerStartupBinding } from "./startup-binding.js";
 import {
   buildDeveloperInstructions,
@@ -3365,14 +3366,26 @@ export async function runCodexAppServerAttempt(
       !terminalTurnNotificationQueued &&
       !timedOut &&
       clientClosedPromptErrorForFinal === undefined;
-    const attemptSucceeded =
+    const turnSucceeded =
       !finalAborted &&
       !effectiveTimedOut &&
       (finalPromptError === null || finalPromptError === undefined) &&
-      result.agentHarnessResultClassification === undefined &&
       (completedTurnStatus === "completed" ||
         recoveredTurnWatchTimeout ||
         completedWithoutTerminalNotification);
+    // The result retains the bridge delivery records. Resolve omitted final
+    // intent only after the authoritative turn outcome is known, before any
+    // terminal observer consumes the result.
+    const completedSourceReply = settleCodexSourceReplyFinality(
+      toolBridge.telemetry,
+      turnSucceeded,
+    );
+    if (completedSourceReply) {
+      // A reply delivered entirely through the source message tool is visible
+      // output even when the assistant transcript itself is empty.
+      result.agentHarnessResultClassification = undefined;
+    }
+    const attemptSucceeded = turnSucceeded && result.agentHarnessResultClassification === undefined;
     sharedAbortAllowedAfterTerminalOutcome = shouldKeepCodexSharedAbortOpen({
       trigger: params.trigger,
       result,

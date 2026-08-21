@@ -12,8 +12,10 @@ import { getCliSessionBinding } from "../../agents/cli-session.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import {
+  hasCompletedSourceReplyDeliveryEvidence,
   hasCommittedSourceReplyDeliveryEvidence,
   hasVisibleOutboundDeliveryEvidence,
+  resolveExplicitFinalSourceReplyDeliveryEvidence,
 } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import {
   hasDeliberateSilentTerminalReply,
@@ -1564,6 +1566,13 @@ export function createFollowupRunner(params: {
         hasVisibleOutboundDeliveryEvidence(runResult) ||
         hasCommittedSourceReplyDeliveryEvidence(runResult) ||
         runResult.didSendDeterministicApprovalPrompt === true;
+      const completedSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
+      const hasExplicitSourceReplyCompletion =
+        resolveExplicitFinalSourceReplyDeliveryEvidence(runResult) !== undefined;
+      const hasCompletedTerminalDelivery =
+        completedSourceReplyDelivery ||
+        (!hasExplicitSourceReplyCompletion && hasVisibleOutboundDeliveryEvidence(runResult)) ||
+        runResult.didSendDeterministicApprovalPrompt === true;
       const hasDeliveryDestination = Boolean(
         (isRoutableChannel(queued.originatingChannel) && queued.originatingTo) ||
         opts?.onBlockReply,
@@ -1579,9 +1588,7 @@ export function createFollowupRunner(params: {
         Surface: queued.originatingChannel,
       };
       const fallbackPayload = terminalRunFailed
-        ? isInteractive &&
-          run.sourceReplyDeliveryMode !== "message_tool_only" &&
-          !hasCommittedDelivery
+        ? isInteractive && !hasCompletedTerminalDelivery
           ? buildTerminalAgentRunFailureReplyPayload({
               isHeartbeat: opts?.isHeartbeat,
               sessionCtx: failureConversationContext,
