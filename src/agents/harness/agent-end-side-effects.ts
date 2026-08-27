@@ -26,6 +26,17 @@ async function runCoreAgentEndSideEffects(params: AgentEndSideEffectsParams): Pr
     // Side effects are observational; failures must not change the completed run result.
     log.warn(`skill research auto-capture failed: ${String(error)}`);
   }
+
+  try {
+    const { runKnowledgeRoutingShadowComparisonObserved } =
+      await import("./knowledge-routing-shadow.js");
+    await runKnowledgeRoutingShadowComparisonObserved({
+      event: params.event,
+      ctx: params.ctx,
+    });
+  } catch (error) {
+    log.warn(`knowledge-routing shadow side effect failed: ${String(error)}`);
+  }
 }
 
 /** Starts agent-end side effects without waiting for completion. */

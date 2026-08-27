@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runSkillResearchAutoCapture } from "../../skills/research/autocapture.js";
 import { awaitAgentEndSideEffects, runAgentEndSideEffects } from "./agent-end-side-effects.js";
+import { runKnowledgeRoutingShadowComparisonObserved } from "./knowledge-routing-shadow.js";
 import {
   awaitAgentHarnessAgentEndHook,
   runAgentHarnessAgentEndHook,
@@ -16,15 +17,21 @@ vi.mock("./lifecycle-hook-helpers.js", () => ({
   runAgentHarnessAgentEndHook: vi.fn(),
 }));
 
+vi.mock("./knowledge-routing-shadow.js", () => ({
+  runKnowledgeRoutingShadowComparisonObserved: vi.fn(),
+}));
+
 const mockAutoCapture = vi.mocked(runSkillResearchAutoCapture);
 const mockAwaitAgentEndHook = vi.mocked(awaitAgentHarnessAgentEndHook);
 const mockRunAgentEndHook = vi.mocked(runAgentHarnessAgentEndHook);
+const mockKnowledgeRoutingShadow = vi.mocked(runKnowledgeRoutingShadowComparisonObserved);
 
 describe("agent end side effects", () => {
   beforeEach(() => {
     mockAutoCapture.mockReset();
     mockAwaitAgentEndHook.mockReset();
     mockRunAgentEndHook.mockReset();
+    mockKnowledgeRoutingShadow.mockReset();
   });
 
   it("fires plugin agent_end hooks without waiting for Skill Research auto-capture", async () => {
@@ -122,6 +129,34 @@ describe("agent end side effects", () => {
         workspaceDir: "/workspace",
       },
     });
+    expect(mockKnowledgeRoutingShadow).toHaveBeenCalledWith({
+      event: {
+        messages: [],
+        success: true,
+      },
+      ctx: {
+        runId: "run-1",
+        workspaceDir: "/workspace",
+      },
+    });
+    expect(mockAwaitAgentEndHook).toHaveBeenCalledTimes(1);
+  });
+
+  it("still runs agent_end hooks when knowledge routing shadow capture fails", async () => {
+    mockKnowledgeRoutingShadow.mockRejectedValueOnce(new Error("shadow failed"));
+
+    await awaitAgentEndSideEffects({
+      event: {
+        messages: [],
+        success: true,
+      },
+      ctx: {
+        runId: "run-1",
+        workspaceDir: "/workspace",
+      },
+    });
+
+    expect(mockKnowledgeRoutingShadow).toHaveBeenCalledTimes(1);
     expect(mockAwaitAgentEndHook).toHaveBeenCalledTimes(1);
   });
 });
